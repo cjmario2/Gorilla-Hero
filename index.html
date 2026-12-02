@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gorilla Hero</title>
+<style>
+html,body{margin:0;height:100%;background:#000;font-family:"Trebuchet MS",system-ui,sans-serif;color:#fff;overflow:hidden}
+canvas{display:block}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(18,10,28,.82);text-align:center;padding:14px}
+h1{margin:0;font-size:3rem;letter-spacing:.04em;color:#ffd21f;text-shadow:3px 3px 0 #c4161c}
+#heroes{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:640px}
+button{font:inherit}
+#heroes button,#go{padding:10px 14px;border:3px solid #111;border-radius:6px;background:#2a2140;color:#fff;font-size:1rem;cursor:pointer;box-shadow:3px 3px 0 #000}
+#heroes button.on{background:#ffd21f;color:#111}
+#go{background:#c4161c;font-weight:700;font-size:1.25rem}
+input{padding:8px;border-radius:6px;border:2px solid #111;background:#fff;color:#111}
+#pw,#st,#how{max-width:560px;font-size:.95rem}
+#how{opacity:.8;font-size:.85rem}
+</style></head><body>
+<div id="ui">
+<h1>Gorilla Hero</h1>
+<div><input id="nm" maxlength="14" placeholder="Your name"> <label><input type="checkbox" id="gr" checked> Gore</label></div>
+<div id="heroes"></div>
+<div id="pw"></div>
+<button id="go">Enter VR</button>
+<div id="st"></div>
+<div id="how">Swing your arms and push off the ground and walls to move. Trigger / grip use your hero's powers. Left thumbstick click switches hero.</div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+// ---- CONFIG: paste your Supabase project URL + anon key (Realtime Broadcast, no tables needed) ----
+const SUPABASE_URL='https://xaudmaanhegxirmsdgzr.supabase.co', SUPABASE_KEY='sb_publishable_t2M0Kfb37B7l8YqsGwyUQw_kuXJEh0Z';
+
+const HEROES={
+ spider:{n:'Spider-Man',c:0xe62429,p:'Trigger: shoot a web and swing. Grip: yank hard toward the web.'},
+ iron:{n:'Iron Man',c:0xd9a520,p:'Trigger: repulsor blasts. Grip: point your palm down to hover/fly. JARVIS talks to you.'},
+ hulk:{n:'Hulk',c:0x3fae2a,p:'Huge jumps. Trigger: ground SMASH shockwave.'},
+ wolv:{n:'Wolverine',c:0xf2c500,p:'Hold trigger: claws out, slash fast. Heals over time.'},
+ super:{n:'Superman',c:0x1e5bd8,p:'Grip: fly where you point. Trigger: heat vision.'},
+ gl:{n:'Green Lantern',c:0x19e65a,p:'Trigger: green construct block. Grip: lantern blast.'}
+};
+const KEYS=Object.keys(HEROES), CAP={spider:24,iron:18,hulk:16,wolv:10,super:20,gl:10};
+const V3=THREE.Vector3,$=id=>document.getElementById(id);
+const r3=v=>[+v.x.toFixed(2),+v.y.toFixed(2),+v.z.toFixed(2)],V=a=>new V3(a[0],a[1],a[2]);
+let hero='spider',myName='Gorilla'+(Math.random()*900|0),gore=true,hp=100,kills=0,dead=false,thrust=false,beamOn=false,jline='',T=0,smashCd=0,heatT=0,lastSpeak=0;
+const myId=Math.random().toString(36).slice(2,9),vel=new V3(),peers={},solids=[],parts=[],splats=[],projs=[],fxs=[];
+
+// ---- scene ----
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x0a0f1e);scene.fog=new THREE.Fog(0x0a0f1e,15,90);
+const cam=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.05,300);cam.position.set(0,1.6,0);
+const rig=new THREE.Group();rig.add(cam);scene.add(rig);rig.position.set(0,0,4);
+const R=new THREE.WebGLRenderer({antialias:true});R.setSize(innerWidth,innerHeight);R.xr.enabled=true;document.body.appendChild(R.domElement);
+const hemi=new THREE.HemisphereLight(0x7a8cc8,0x1a2a1a,.7);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0x9fb0ff,.5);sun.position.set(5,10,3);scene.add(sun);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.MeshLambertMaterial({color:0x1e3a22}));ground.rotation.x=-Math.PI/2;scene.add(ground);
+scene.add(new THREE.GridHelper(300,150,0x2a4a2e,0x2a4a2e));
+function box(x,y,z,w,h,d,col){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:col}));m.position.set(x,y,z);scene.add(m);const s={m,min:new V3(x-w/2,y-h/2,z-d/2),max:new V3(x+w/2,y+h/2,z+d/2)};solids.push(s);return s}
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+for(let i=0;i<30;i++){const w=1+rnd()*3,h=1.5+rnd()*11,d=1+rnd()*3,x=(rnd()-.5)*100,z=(rnd()-.5)*100;if(Math.hypot(x,z)<6)continue;box(x,h/2,z,w,h,d,[0x7a8a9a,0x9a7a6a,0x6a8a7a][i%3])}
+
+// ---- collision ----
+function hit(p,r){
+ if(p.y<r)return new V3(0,r-p.y,0);
+ for(const s of solids){
+  if(p.x>s.min.x-r&&p.x<s.max.x+r&&p.y>s.min.y-r&&p.y<s.max.y+r&&p.z>s.min.z-r&&p.z<s.max.z+r){
+   const d=[p.x-(s.min.x-r),s.max.x+r-p.x,p.y-(s.min.y-r),s.max.y+r-p.y,p.z-(s.min.z-r),s.max.z+r-p.z];
+   let i=0;for(let k=1;k<6;k++)if(d[k]<d[i])i=k;
+   const v=new V3();v['xxyyzz'[i]]=(i%2?1:-1)*d[i];return v}}
+ return null}
+const _r=new THREE.Ray(),_b=new THREE.Box3(),_t=new V3();
+function castWorld(o,d,max){
+ _r.set(o,d);let best=max,hp_=null;
+ if(d.y<-1e-4){const t=-o.y/d.y;if(t>0&&t<best){best=t;hp_=o.clone().addScaledVector(d,t)}}
+ for(const s of solids){_b.min.copy(s.min);_b.max.copy(s.max);if(_r.intersectBox(_b,_t)){const t=_t.distanceTo(o);if(t<best){best=t;hp_=_t.clone()}}}
+ return hp_?{p:hp_,t:best}:null}
+
+// ---- wrist HUD ----
+const hcv=document.createElement('canvas');hcv.width=256;hcv.height=128;
+const hx=hcv.getContext('2d'),htex=new THREE.CanvasTexture(hcv);
+const hud=new THREE.Mesh(new THREE.PlaneGeometry(.16,.08),new THREE.MeshBasicMaterial({map:htex,transparent:true}));
+hud.rotation.x=-Math.PI/2;hud.position.set(0,.06,.04);
+function hudDraw(){
+ hx.clearRect(0,0,256,128);hx.fillStyle='rgba(10,6,20,.8)';hx.fillRect(0,0,256,128);
+ hx.fillStyle='#'+HEROES[hero].c.toString(16).padStart(6,'0');hx.font='bold 26px sans-serif';hx.fillText(HEROES[hero].n,10,30);
+ hx.fillStyle='#333';hx.fillRect(10,42,236,14);hx.fillStyle='#e22';hx.fillRect(10,42,236*Math.max(0,hp)/100,14);
+ hx.fillStyle='#fff';hx.font='18px sans-serif';
+ hx.fillText('Kills '+kills+'   '+(online?'ONLINE '+(Object.keys(peers).length+1):'OFFLINE'),10,82);
+ hx.fillStyle='#8ff';hx.fillText(jline.slice(0,30),10,110);htex.needsUpdate=true}
+
+// ---- hands ----
+const hmat=new THREE.MeshLambertMaterial({color:0xe62429,emissive:0xe62429,emissiveIntensity:.4}),clawMat=new THREE.MeshBasicMaterial({color:0xdddddd});
+const hands=[0,1].map(i=>{
+ const c=R.xr.getController(i);rig.add(c);c.add(new THREE.Mesh(new THREE.SphereGeometry(.07,12,8),hmat));
+ const claw=new THREE.Group();[-.025,0,.025].forEach(x=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(.004,.004,.32,5),clawMat);m.rotation.x=Math.PI/2;m.position.set(x,0,-.2);claw.add(m)});claw.visible=false;c.add(claw);
+ const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xffffff}));line.visible=false;line.frustumCulled=false;scene.add(line);
+ c.userData={prev:new V3(),src:null,web:null,trig:false,sq:false,stk:false,cd:0,spd:0,init:0,claw,line};
+ c.addEventListener('connected',e=>{c.userData.src=e.data;if(e.data.handedness==='left')c.add(hud)});
+ c.addEventListener('disconnected',()=>{c.userData.src=null;c.userData.init=0});
+ return c});
+hands[0].add(hud);
+
+// ---- Gorilla Tag movement: hands that touch a surface push your body the opposite way ----
+function move(dt){
+ if(!R.xr.isPresenting)return;
+ let n=0;const acc=new V3();
+ for(const c of hands){
+  const u=c.userData;if(!c.visible||!u.src)continue;
+  if(!u.init){u.prev.copy(c.position);u.init=1;continue}
+  const d=u.prev.clone().sub(c.position);u.spd=d.length()/dt;
+  if(hit(c.position.clone().add(rig.position),.08)){
+   rig.position.add(d);
+   const h=hit(c.position.clone().add(rig.position),.08);if(h)rig.position.add(h);
+   acc.add(d.divideScalar(dt));n++}
+  u.prev.copy(c.position)}
+ if(n&&!thrust){vel.copy(acc.divideScalar(n).multiplyScalar(hero==='hulk'?2:1.25))}
+ else{if(!n)vel.y-=9*dt;vel.multiplyScalar(1-.15*dt);rig.position.addScaledVector(vel,dt)}
+ if(vel.length()>CAP[hero])vel.setLength(CAP[hero]);
+ const hh=hit(cam.position.clone().add(rig.position),.2);if(hh){rig.position.add(hh);vel.multiplyScalar(.3)}
+ rig.position.x=Math.max(-70,Math.min(70,rig.position.x));rig.position.z=Math.max(-70,Math.min(70,rig.position.z));
+ if(rig.position.y<-5){rig.position.set(0,2,4);vel.set(0,0,0)}}
+
+// ---- powers ----
+function shoot(o,d,col,dmg,sp,size){
+ const m=new THREE.Mesh(new THREE.SphereGeometry(size,8,6),new THREE.MeshBasicMaterial({color:col}));m.position.copy(o);scene.add(m);
+ projs.push({m,v:d.clone().multiplyScalar(sp),dmg,life:3,mine:true});send('fx',{t:'p',o:r3(o),d:r3(d),c:col,s:size,sp})}
+function ring(p){
+ const m=new THREE.Mesh(new THREE.RingGeometry(.5,.8,24),new THREE.MeshBasicMaterial({color:0xffcc66,transparent:true,side:2}));
+ m.rotation.x=-Math.PI/2;m.position.set(p.x,.05,p.z);scene.add(m);fxs.push({m,life:.5})}
+function construct(p){const s=box(p.x,p.y,p.z,1.5,1.5,1.5,0x33ff77);s.m.material.transparent=true;s.m.material.opacity=.6;s.exp=T+10}
+function jarvis(t){
+ jline=t;if(hero!=='iron'||performance.now()-lastSpeak<3500)return;lastSpeak=performance.now();
+ try{const u=new SpeechSynthesisUtterance(t);u.pitch=.8;speechSynthesis.speak(u)}catch(e){}}
+function powers(dt){
+ thrust=false;beamOn=false;smashCd-=dt;
+ hands.forEach(c=>{
+  const u=c.userData,gp=u.src&&u.src.gamepad;if(!gp||!c.visible)return;
+  const b=gp.buttons,trig=!!(b[0]&&b[0].pressed),sq=!!(b[1]&&b[1].pressed),stk=!!(b[3]&&b[3].pressed);
+  const tp=trig&&!u.trig,sp=sq&&!u.sq;u.trig=trig;u.sq=sq;u.cd-=dt;
+  if(stk&&!u.stk&&u.src.handedness==='left')setHero(KEYS[(KEYS.indexOf(hero)+1)%KEYS.length]);u.stk=stk;
+  const o=c.getWorldPosition(new V3()),d=new V3(0,0,-1).applyQuaternion(c.getWorldQuaternion(new THREE.Quaternion()));
+  u.claw.visible=hero==='wolv'&&trig;
+  switch(hero){
+   case 'spider':
+    if(tp){const r=castWorld(o,d,70);u.web=r?r.p:o.clone().addScaledVector(d,40)}
+    if(!trig)u.web=null;
+    if(u.web){vel.addScaledVector(u.web.clone().sub(o).normalize(),(sq?55:24)*dt);thrust=true;
+     const a=u.line.geometry.attributes.position;a.setXYZ(0,o.x,o.y,o.z);a.setXYZ(1,u.web.x,u.web.y,u.web.z);a.needsUpdate=true;u.line.visible=true}
+    else u.line.visible=false;break;
+   case 'iron':
+    if(trig&&u.cd<=0){shoot(o,d,0x66ffff,20,45,.06);u.cd=.22;if(!u.fired){u.fired=1;jarvis('Repulsors charged and firing, sir.')}}
+    if(sq){vel.addScaledVector(d,-32*dt);thrust=true;if(sp)jarvis('Thrusters engaged.')}break;
+   case 'hulk':
+    if(tp&&smashCd<=0){smashCd=1.5;ring(rig.position);send('fx',{t:'r',p:r3(rig.position)});
+     for(const id in peers){const q=peers[id];if(!q.dead&&q.body.position.distanceTo(rig.position)<7)damagePeer(id,30,q.body.position)}}break;
+   case 'wolv':
+    if(trig&&u.cd<=0){const tip=o.clone().addScaledVector(d,.25);
+     for(const id in peers){const q=peers[id];if(q.dead)continue;
+      if((tip.distanceTo(q.body.position)<.55||tip.distanceTo(q.head.position)<.35)&&u.spd>1.2){damagePeer(id,18,tip);u.cd=.35;break}}}break;
+   case 'super':
+    if(sq){vel.addScaledVector(d,38*dt);thrust=true}
+    if(trig)beamOn=true;break;
+   case 'gl':
+    if(tp){const p=o.clone().addScaledVector(d,1.8);p.y=Math.max(p.y,.75);construct(p);send('fx',{t:'c',p:r3(p)})}
+    if(sp&&u.cd<=0){shoot(o,d,0x33ff77,25,35,.09);u.cd=.5}break}
+  if(hero!=='spider')u.line.visible=false});
+ heat(dt,beamOn)}
+const beam=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xff2222}));
+beam.frustumCulled=false;beam.visible=false;scene.add(beam);
+function heat(dt,on){
+ beam.visible=on;if(!on)return;
+ const o=cam.position.clone().add(rig.position),d=new V3(0,0,-1).applyQuaternion(cam.getWorldQuaternion(new THREE.Quaternion()));
+ let best=60,tgt=null;const w=castWorld(o,d,60);if(w)best=w.t;
+ for(const id in peers){const q=peers[id];if(q.dead)continue;
+  for(const P of [q.body.position,q.head.position]){const t=P.clone().sub(o).dot(d);
+   if(t>0&&t<best&&P.distanceTo(o.clone().addScaledVector(d,t))<.4){best=t;tgt=id}}}
+ const e=o.clone().addScaledVector(d,best),s=o.clone().add(new V3(0,-.08,0)),a=beam.geometry.attributes.position;
+ a.setXYZ(0,s.x,s.y,s.z);a.setXYZ(1,e.x,e.y,e.z);a.needsUpdate=true;
+ heatT-=dt;if(heatT<=0){heatT=.15;if(tgt)damagePeer(tgt,3,e)}}
+
+// ---- gore ----
+const bg=new THREE.BoxGeometry(1,1,1),bm=[0x8a0303,0xb00505,0x5a0000].map(c=>new THREE.MeshBasicMaterial({color:c}));
+function blood(p,n,sp,size){
+ if(!gore)return;
+ for(let i=0;i<n;i++){const m=new THREE.Mesh(bg,bm[i%3]),s=size*(.4+Math.random());m.scale.set(s,s,s);m.position.copy(p);scene.add(m);
+  parts.push({m,v:new V3((Math.random()-.5)*sp,Math.random()*sp*.8,(Math.random()-.5)*sp),life:3+Math.random()*2})}}
+function gibs(p){
+ blood(p,60,7,.05);blood(p,8,4,.16);if(!gore)return;
+ const m=new THREE.Mesh(new THREE.CylinderGeometry(.9,.9,.01,16),bm[0]);m.position.set(p.x,.012,p.z);scene.add(m);splats.push({m})}
+function fxUpdate(dt){
+ for(let i=parts.length-1;i>=0;i--){const q=parts[i];q.v.y-=9.8*dt;q.m.position.addScaledVector(q.v,dt);q.life-=dt;
+  if(q.m.position.y<.02){q.m.position.y=.015;q.m.scale.set(q.m.scale.x*2.4,.01,q.m.scale.z*2.4);parts.splice(i,1);splats.push(q);if(splats.length>220)scene.remove(splats.shift().m)}
+  else if(q.life<=0){scene.remove(q.m);parts.splice(i,1)}}
+ for(let i=projs.length-1;i>=0;i--){const p=projs[i];p.m.position.addScaledVector(p.v,dt);p.life-=dt;
+  let k=p.life<=0||hit(p.m.position,.05);
+  if(!k&&p.mine)for(const id in peers){const q=peers[id];if(q.dead)continue;
+   if(p.m.position.distanceTo(q.body.position)<.5||p.m.position.distanceTo(q.head.position)<.3){damagePeer(id,p.dmg,p.m.position);k=true;break}}
+  if(k){scene.remove(p.m);projs.splice(i,1)}}
+ for(let i=fxs.length-1;i>=0;i--){const f=fxs[i];f.life-=dt;f.m.scale.setScalar(1+(.5-f.life)*14);if(f.life<=0){scene.remove(f.m);fxs.splice(i,1)}}
+ for(let i=solids.length-1;i>=0;i--)if(solids[i].exp&&T>solids[i].exp){scene.remove(solids[i].m);solids.splice(i,1)}}
+
+// ---- combat ----
+function damagePeer(id,dmg,pt){
+ const q=peers[id];if(!q||q.dead)return;blood(pt,10,3,.04);
+ if(id==='bot'){q.hp-=dmg;
+  if(q.hp<=0){q.dead=true;q.g.visible=false;gibs(q.body.position.clone());kills++;jarvis('Target neutralized, sir.');setTimeout(()=>{q.hp=100;q.dead=false;q.g.visible=true},3000)}
+  return}
+ send('hit',{to:id,dmg,by:myId,p:r3(pt)})}
+function takeHit(dmg,by,pt){
+ if(dead)return;hp-=dmg;blood(pt?V(pt):cam.position.clone().add(rig.position),12,3,.04);
+ if(hp>0&&hp<=30)jarvis('Sir, I strongly advise retreat.');if(hp<=0)die(by)}
+function die(by){
+ dead=true;hp=0;const p=cam.position.clone().add(rig.position);p.y-=.4;gibs(p);
+ send('dead',{id:myId,by,p:r3(p)});jarvis('Suit integrity compromised.');
+ setTimeout(()=>{dead=false;hp=100;vel.set(0,0,0);rig.position.set((Math.random()-.5)*12,0,(Math.random()-.5)*12)},3000)}
+
+// ---- other players ----
+function tag(t){
+ const c=document.createElement('canvas');c.width=256;c.height=64;const x=c.getContext('2d');
+ x.fillStyle='rgba(0,0,0,.5)';x.fillRect(0,0,256,64);x.fillStyle='#fff';x.font='bold 30px sans-serif';x.textAlign='center';x.fillText(t.slice(0,14),128,44);
+ const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c)}));s.scale.set(.5,.125,1);return s}
+function limb(m,a,b){const d=b.clone().sub(a),l=d.length()||.001;m.position.copy(a).addScaledVector(d,.5);m.scale.set(1,l,1);m.quaternion.setFromUnitVectors(new V3(0,1,0),d.normalize())}
+function mkPeer(id,name,hh){
+ const g=new THREE.Group(),fur=new THREE.MeshLambertMaterial({color:0x2b2b2b}),sk=new THREE.MeshLambertMaterial({color:(HEROES[hh]||HEROES.hulk).c,emissive:(HEROES[hh]||HEROES.hulk).c,emissiveIntensity:.4});
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.17,12,10),fur);
+ [-.06,.06].forEach(x=>{const e=new THREE.Mesh(new THREE.SphereGeometry(.03,6,6),new THREE.MeshBasicMaterial({color:0xffffff}));e.position.set(x,.03,-.15);head.add(e)});
+ const body=new THREE.Mesh(new THREE.SphereGeometry(.3,12,10),sk);body.scale.set(1,1.3,.8);
+ const hl=new THREE.Mesh(new THREE.SphereGeometry(.09,10,8),sk),hr=hl.clone(),cg=new THREE.CylinderGeometry(.045,.045,1,6),
+  al=new THREE.Mesh(cg,fur),ar=new THREE.Mesh(cg,fur),nt=tag(name);
+ g.add(head,body,hl,hr,al,ar,nt);scene.add(g);
+ return peers[id]={id,g,head,body,hl,hr,al,ar,nt,sk,hero:hh,hp:100,dead:false,seen:performance.now(),t:null}}
+function peersUpdate(dt){
+ const now=performance.now(),k=Math.min(1,dt*14),Y=new V3(0,1,0);
+ if(!online&&peers.bot&&!peers.bot.dead){const a=T*.35,x=6*Math.cos(a),z=-12+6*Math.sin(a);
+  peers.bot.t={hd:[x,1.4,z],q:[0,0,0,1],l:[x-.4,.9,z],r:[x+.4,.9,z]}}
+ for(const id in peers){
+  const q=peers[id],p=q.t;if(!p)continue;
+  if(id!=='bot'&&now-q.seen>4000){scene.remove(q.g);delete peers[id];continue}
+  q.head.position.lerp(V(p.hd),k);q.head.quaternion.slerp(new THREE.Quaternion(p.q[0],p.q[1],p.q[2],p.q[3]),k);
+  const yaw=new THREE.Euler().setFromQuaternion(q.head.quaternion,'YXZ').y;
+  q.body.position.copy(q.head.position).add(new V3(0,-.5,0));q.body.rotation.y=yaw;
+  q.hl.position.lerp(V(p.l),k);q.hr.position.lerp(V(p.r),k);
+  limb(q.al,q.head.position.clone().add(new V3(-.25,-.28,0).applyAxisAngle(Y,yaw)),q.hl.position);
+  limb(q.ar,q.head.position.clone().add(new V3(.25,-.28,0).applyAxisAngle(Y,yaw)),q.hr.position);
+  q.nt.position.copy(q.head.position).add(new V3(0,.4,0))}}
+
+// ---- Supabase Realtime (broadcast) ----
+let ch=null,online=false;
+function send(ev,payload){if(ch&&online)ch.send({type:'broadcast',event:ev,payload})}
+function net(){
+ if(!SUPABASE_URL||!SUPABASE_KEY||!window.supabase){
+  $('st').textContent='Offline mode: add your Supabase URL + anon key in the file. A training dummy is in the arena.';
+  mkPeer('bot','Training Dummy','hulk');return}
+ const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+ ch=sb.channel('gorilla-hero-lobby',{config:{broadcast:{self:false}}});
+ ch.on('broadcast',{event:'s'},({payload:p})=>{
+   let q=peers[p.i]||mkPeer(p.i,p.n,p.h);q.seen=performance.now();
+   if(q.hero!==p.h){q.hero=p.h;q.sk.color.set(HEROES[p.h].c);q.sk.emissive.set(HEROES[p.h].c)}
+   q.dead=!!p.d;q.g.visible=!q.dead;q.t=p})
+  .on('broadcast',{event:'hit'},({payload:p})=>{if(p.to===myId)takeHit(p.dmg,p.by,p.p);else blood(V(p.p),8,3,.04)})
+  .on('broadcast',{event:'dead'},({payload:p})=>{
+   gibs(V(p.p));const q=peers[p.id];if(q){q.dead=true;q.g.visible=false}
+   if(p.by===myId){kills++;jarvis('Target neutralized, sir.')}})
+  .on('broadcast',{event:'fx'},({payload:p})=>{
+   if(p.t==='p'){const m=new THREE.Mesh(new THREE.SphereGeometry(p.s,8,6),new THREE.MeshBasicMaterial({color:p.c}));m.position.copy(V(p.o));scene.add(m);
+    projs.push({m,v:V(p.d).multiplyScalar(p.sp),dmg:0,life:3,mine:false})}
+   else if(p.t==='c')construct(V(p.p));else if(p.t==='r')ring(V(p.p))})
+  .subscribe(s=>{if(s==='SUBSCRIBED'){online=true;$('st').textContent='Online: connected to the lobby.'}else if(s==='CHANNEL_ERROR'||s==='TIMED_OUT')$('st').textContent='Could not reach Supabase Realtime.'})}
+let sendT=0;
+function netSend(dt){
+ sendT+=dt;if(sendT<.07)return;sendT=0;
+ const L=hands.find(h=>h.userData.src&&h.userData.src.handedness==='left')||hands[0],Rt=hands.find(h=>h!==L),q=cam.getWorldQuaternion(new THREE.Quaternion());
+ send('s',{i:myId,n:myName,h:hero,d:dead?1:0,hd:r3(cam.position.clone().add(rig.position)),q:[q.x,q.y,q.z,q.w],
+  l:r3(L.position.clone().add(rig.position)),r:r3(Rt.position.clone().add(rig.position))})}
+
+// ---- UI + loop ----
+function setHero(k){
+ hero=k;KEYS.forEach(x=>$('b_'+x).classList.toggle('on',x===k));$('pw').textContent=HEROES[k].p;hmat.color.set(HEROES[k].c);hmat.emissive.set(HEROES[k].c);
+ hands.forEach(c=>{c.userData.web=null;c.userData.line.visible=false;c.userData.claw.visible=false});
+ if(k==='iron')jarvis('JARVIS online. All suit systems nominal, sir.');else jline=HEROES[k].n}
+KEYS.forEach(k=>{const b=document.createElement('button');b.id='b_'+k;b.textContent=HEROES[k].n;b.onclick=()=>setHero(k);$('heroes').appendChild(b)});
+$('nm').value=myName;$('nm').oninput=e=>myName=e.target.value.trim()||myName;$('gr').onchange=e=>gore=e.target.checked;
+$('go').onclick=async()=>{
+ if(!navigator.xr){$('st').textContent='WebXR is not available here. Open this over HTTPS in the Quest Browser.';return}
+ try{
+  const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+  R.xr.setReferenceSpaceType('local-floor');await R.xr.setSession(s);$('ui').style.display='none';
+  s.addEventListener('end',()=>{$('ui').style.display='flex';cam.position.set(0,1.6,0)})
+ }catch(e){$('st').textContent='Could not start VR: '+e.message}};
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
+setHero('spider');net();setInterval(hudDraw,200);
+// ---- night rain + lightning ----
+const RN=2500,rp=new Float32Array(RN*6);
+for(let i=0;i<RN;i++){const x=(Math.random()-.5)*50,y=Math.random()*30,z=(Math.random()-.5)*50;rp.set([x,y,z,x+.05,y+.5,z],i*6)}
+const rainGeo=new THREE.BufferGeometry();rainGeo.setAttribute('position',new THREE.BufferAttribute(rp,3));
+const rain=new THREE.LineSegments(rainGeo,new THREE.LineBasicMaterial({color:0x9fb4d8,transparent:true,opacity:.45}));rain.frustumCulled=false;scene.add(rain);
+let flashT=4+Math.random()*8,flash=0;
+function weather(dt){
+ rain.position.set(rig.position.x,0,rig.position.z);
+ for(let i=0;i<RN;i++){const j=i*6;let y=rp[j+1]-20*dt;if(y<0)y+=30;rp[j+1]=y;rp[j+4]=y+.5}
+ rainGeo.attributes.position.needsUpdate=true;
+ flashT-=dt;if(flashT<=0){flash=.35;flashT=5+Math.random()*10}
+ flash=Math.max(0,flash-dt);hemi.intensity=.7+(flash>0?2.2*Math.min(1,flash*6):0);
+ scene.background.setHex(flash>0?0x2a3452:0x0a0f1e);scene.fog.color.setHex(flash>0?0x2a3452:0x0a0f1e)}
+const clock=new THREE.Clock();
+R.setAnimationLoop(()=>{
+ const dt=Math.min(clock.getDelta(),.05);T+=dt;
+ if(!dead){move(dt);powers(dt);if(hero==='wolv'&&hp<100)hp=Math.min(100,hp+4*dt)}else beam.visible=false;
+ fxUpdate(dt);peersUpdate(dt);netSend(dt);weather(dt);R.render(scene,cam)});
+</script></body></html>
