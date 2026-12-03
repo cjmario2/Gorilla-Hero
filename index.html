@@ -8,17 +8,17 @@ canvas{display:block}
 h1{margin:0;font-size:3rem;letter-spacing:.04em;color:#ffd21f;text-shadow:3px 3px 0 #c4161c}
 #heroes{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:640px}
 button{font:inherit}
-#heroes button,#go{padding:10px 14px;border:3px solid #111;border-radius:6px;background:#2a2140;color:#fff;font-size:1rem;cursor:pointer;box-shadow:3px 3px 0 #000}
-#heroes button.on{background:#ffd21f;color:#111}
+#heroes button,#modes button,#go{padding:10px 14px;border:3px solid #111;border-radius:6px;background:#2a2140;color:#fff;font-size:1rem;cursor:pointer;box-shadow:3px 3px 0 #000}
+#heroes button.on,#modes button.on{background:#ffd21f;color:#111}
 #go{background:#c4161c;font-weight:700;font-size:1.25rem}
 input{padding:8px;border-radius:6px;border:2px solid #111;background:#fff;color:#111}
-#pw,#st,#how{max-width:560px;font-size:.95rem}
+#pw,#md,#st,#how{max-width:560px;font-size:.95rem}
 #how{opacity:.8;font-size:.85rem}
 </style></head><body>
 <div id="ui">
 <h1>Gorilla Hero</h1>
 <div><input id="nm" maxlength="14" placeholder="Your name"> <label><input type="checkbox" id="gr" checked> Gore</label></div>
-<div id="heroes"></div>
+<div id="heroes"></div><div id="modes"></div><div id="md"></div>
 <div id="pw"></div>
 <button id="go">Enter VR</button>
 <div id="st"></div>
@@ -41,7 +41,7 @@ const HEROES={
 const KEYS=Object.keys(HEROES), CAP={spider:24,iron:18,hulk:16,wolv:10,super:20,gl:10};
 const V3=THREE.Vector3,$=id=>document.getElementById(id);
 const r3=v=>[+v.x.toFixed(2),+v.y.toFixed(2),+v.z.toFixed(2)],V=a=>new V3(a[0],a[1],a[2]);
-let hero='spider',myName='Gorilla'+(Math.random()*900|0),gore=true,hp=100,kills=0,dead=false,thrust=false,beamOn=false,jline='',T=0,smashCd=0,heatT=0,lastSpeak=0;
+let mode='ffa',meIt=false,tagCd=0,tagWait=3,score=0,rt=120,carry=null,bEnd=null,suitT=0,hero='spider',myName='Gorilla'+(Math.random()*900|0),gore=true,hp=100,kills=0,dead=false,thrust=false,beamOn=false,jline='',T=0,smashCd=0,heatT=0,lastSpeak=0;
 const myId=Math.random().toString(36).slice(2,9),vel=new V3(),peers={},solids=[],parts=[],splats=[],projs=[],fxs=[];
 
 // ---- scene ----
@@ -83,7 +83,7 @@ function hudDraw(){
  hx.fillStyle='#'+HEROES[hero].c.toString(16).padStart(6,'0');hx.font='bold 26px sans-serif';hx.fillText(HEROES[hero].n,10,30);
  hx.fillStyle='#333';hx.fillRect(10,42,236,14);hx.fillStyle='#e22';hx.fillRect(10,42,236*Math.max(0,hp)/100,14);
  hx.fillStyle='#fff';hx.font='18px sans-serif';
- hx.fillText('Kills '+kills+'   '+(online?'ONLINE '+(Object.keys(peers).length+1):'OFFLINE'),10,82);
+ hx.fillText((mode==='ffa'?'Kills '+kills:mode==='tag'?(meIt?'YOU ARE IT!':'Safe '+(score|0)+'s'):'Saved '+score+'  '+(rt|0)+'s')+'  '+(online?'ONLINE '+(Object.keys(peers).length+1):'OFFLINE'),10,82);
  hx.fillStyle='#8ff';hx.fillText(jline.slice(0,30),10,110);htex.needsUpdate=true}
 
 // ---- hands ----
@@ -97,6 +97,9 @@ const hands=[0,1].map(i=>{
  c.addEventListener('disconnected',()=>{c.userData.src=null;c.userData.init=0});
  return c});
 hands[0].add(hud);
+const myArms=[0,1].map(()=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(.06,.045,1,8),hmat);m.frustumCulled=false;scene.add(m);return m});
+function armsUpdate(){if(!R.xr.isPresenting)return;const yaw=new THREE.Euler().setFromQuaternion(cam.getWorldQuaternion(new THREE.Quaternion()),'YXZ').y,h0=cam.position.clone().add(rig.position);
+ hands.forEach((c,i)=>{const sd=c.userData.src?(c.userData.src.handedness==='left'?-1:1):(i?1:-1);limb(myArms[i],h0.clone().add(new V3(.22*sd,-.3,0).applyAxisAngle(new V3(0,1,0),yaw)),c.position.clone().add(rig.position));myArms[i].visible=c.visible})}
 
 // ---- Gorilla Tag movement: hands that touch a surface push your body the opposite way ----
 function move(dt){
@@ -125,10 +128,14 @@ function shoot(o,d,col,dmg,sp,size){
 function ring(p){
  const m=new THREE.Mesh(new THREE.RingGeometry(.5,.8,24),new THREE.MeshBasicMaterial({color:0xffcc66,transparent:true,side:2}));
  m.rotation.x=-Math.PI/2;m.position.set(p.x,.05,p.z);scene.add(m);fxs.push({m,life:.5})}
-function construct(p){const s=box(p.x,p.y,p.z,1.5,1.5,1.5,0x33ff77);s.m.material.transparent=true;s.m.material.opacity=.6;s.exp=T+10}
-function jarvis(t){
- jline=t;if(hero!=='iron'||performance.now()-lastSpeak<3500)return;lastSpeak=performance.now();
- try{const u=new SpeechSynthesisUtterance(t);u.pitch=.8;speechSynthesis.speak(u)}catch(e){}}
+function construct(p){const s=box(p.x,p.y,p.z,1.5,1.5,1.5,0x33ff77);s.m.material.transparent=true;s.m.material.opacity=.6;s.exp=T+10;burst(p,0x33ff77,16)}
+const JL={suit:['Initiating Mark suit assembly. Stand by, sir.','Arc reactor online. Power at one hundred percent.','Repulsors, flight systems and targeting armed.','All systems green. Welcome back, sir.'],
+fire:['Repulsors firing.','Targeting solution locked.','Direct hit, sir.','Weapons hot.'],fly:['Thrusters engaged.','Flight stabilizers online.','Altitude climbing, sir.','Nicely done, sir.'],
+low:['Sir, structural integrity is critical.','I strongly advise retreat.','Armor failing, sir.'],kill:['Target neutralized.','Hostile eliminated. Well done, sir.','Excellent shot, sir.','Another one down.'],
+die:['Suit integrity compromised. Rebooting.'],near:['Hostile detected nearby, sir.','Proximity alert.','Contact. Close range.'],idle:['All systems nominal.','Scanning for threats.','Power levels steady, sir.']};
+const jlast={};
+function speak(t){try{const vs=speechSynthesis.getVoices(),u=new SpeechSynthesisUtterance(t),v=vs.find(v=>/en-GB/i.test(v.lang)&&/male|daniel|uk/i.test(v.name))||vs.find(v=>/^en/i.test(v.lang));if(v)u.voice=v;u.pitch=.85;u.rate=1.02;speechSynthesis.speak(u)}catch(e){}}
+function say(k,gap=4){const n=performance.now();if(jlast[k]&&n-jlast[k]<gap*1000)return;jlast[k]=n;const a=JL[k],t=a[Math.random()*a.length|0];jline=t;if(hero==='iron')speak(t)}
 function powers(dt){
  thrust=false;beamOn=false;smashCd-=dt;
  hands.forEach(c=>{
@@ -140,21 +147,21 @@ function powers(dt){
   u.claw.visible=hero==='wolv'&&trig;
   switch(hero){
    case 'spider':
-    if(tp){const r=castWorld(o,d,70);u.web=r?r.p:o.clone().addScaledVector(d,40)}
+    if(tp){const r=castWorld(o,d,70);u.web=r?r.p:o.clone().addScaledVector(d,40);burst(u.web,0xffffff,8)}
     if(!trig)u.web=null;
     if(u.web){vel.addScaledVector(u.web.clone().sub(o).normalize(),(sq?55:24)*dt);thrust=true;
      const a=u.line.geometry.attributes.position;a.setXYZ(0,o.x,o.y,o.z);a.setXYZ(1,u.web.x,u.web.y,u.web.z);a.needsUpdate=true;u.line.visible=true}
     else u.line.visible=false;break;
    case 'iron':
-    if(trig&&u.cd<=0){shoot(o,d,0x66ffff,20,45,.06);u.cd=.22;if(!u.fired){u.fired=1;jarvis('Repulsors charged and firing, sir.')}}
-    if(sq){vel.addScaledVector(d,-32*dt);thrust=true;if(sp)jarvis('Thrusters engaged.')}break;
+    if(trig&&u.cd<=0){shoot(o,d,0x66ffff,20,45,.06);u.cd=.22;say('fire',6)}
+    if(sq){vel.addScaledVector(d,-32*dt);thrust=true;if(sp)say('fly',8)}break;
    case 'hulk':
-    if(tp&&smashCd<=0){smashCd=1.5;ring(rig.position);send('fx',{t:'r',p:r3(rig.position)});
+    if(tp&&smashCd<=0){smashCd=1.5;ring(rig.position);burst(rig.position,0xffaa33,40);send('fx',{t:'r',p:r3(rig.position)});
      for(const id in peers){const q=peers[id];if(!q.dead&&q.body.position.distanceTo(rig.position)<7)damagePeer(id,30,q.body.position)}}break;
    case 'wolv':
     if(trig&&u.cd<=0){const tip=o.clone().addScaledVector(d,.25);
      for(const id in peers){const q=peers[id];if(q.dead)continue;
-      if((tip.distanceTo(q.body.position)<.55||tip.distanceTo(q.head.position)<.35)&&u.spd>1.2){damagePeer(id,18,tip);u.cd=.35;break}}}break;
+      if((tip.distanceTo(q.body.position)<.55||tip.distanceTo(q.head.position)<.35)&&u.spd>1.2){damagePeer(id,18,tip);burst(tip,0xdddddd,8);u.cd=.35;break}}}break;
    case 'super':
     if(sq){vel.addScaledVector(d,38*dt);thrust=true}
     if(trig)beamOn=true;break;
@@ -166,17 +173,20 @@ function powers(dt){
 const beam=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xff2222}));
 beam.frustumCulled=false;beam.visible=false;scene.add(beam);
 function heat(dt,on){
- beam.visible=on;if(!on)return;
+ beam.visible=on;if(!on){bEnd=null;return}
  const o=cam.position.clone().add(rig.position),d=new V3(0,0,-1).applyQuaternion(cam.getWorldQuaternion(new THREE.Quaternion()));
  let best=60,tgt=null;const w=castWorld(o,d,60);if(w)best=w.t;
  for(const id in peers){const q=peers[id];if(q.dead)continue;
   for(const P of [q.body.position,q.head.position]){const t=P.clone().sub(o).dot(d);
    if(t>0&&t<best&&P.distanceTo(o.clone().addScaledVector(d,t))<.4){best=t;tgt=id}}}
  const e=o.clone().addScaledVector(d,best),s=o.clone().add(new V3(0,-.08,0)),a=beam.geometry.attributes.position;
- a.setXYZ(0,s.x,s.y,s.z);a.setXYZ(1,e.x,e.y,e.z);a.needsUpdate=true;
- heatT-=dt;if(heatT<=0){heatT=.15;if(tgt)damagePeer(tgt,3,e)}}
+ a.setXYZ(0,s.x,s.y,s.z);a.setXYZ(1,e.x,e.y,e.z);a.needsUpdate=true;bEnd=e;
+ heatT-=dt;if(heatT<=0){heatT=.15;burst(e,0xff6622,3);if(tgt)damagePeer(tgt,3,e)}}
 
 // ---- gore ----
+const sg=new THREE.SphereGeometry(1,5,4),sparksA=[];
+function burst(p,col,n=12){for(let i=0;i<n;i++){const m=new THREE.Mesh(sg,new THREE.MeshBasicMaterial({color:col,transparent:true}));m.scale.setScalar(.03+Math.random()*.03);m.position.copy(p);scene.add(m);sparksA.push({m,v:new V3((Math.random()-.5)*7,Math.random()*5,(Math.random()-.5)*7),life:.6})}}
+function trail(p,c){const m=new THREE.Mesh(sg,new THREE.MeshBasicMaterial({color:c}));m.position.copy(p);scene.add(m);fxs.push({m,life:.25,max:.25,sp:1})}
 const bg=new THREE.BoxGeometry(1,1,1),bm=[0x8a0303,0xb00505,0x5a0000].map(c=>new THREE.MeshBasicMaterial({color:c}));
 function blood(p,n,sp,size){
  if(!gore)return;
@@ -189,27 +199,28 @@ function fxUpdate(dt){
  for(let i=parts.length-1;i>=0;i--){const q=parts[i];q.v.y-=9.8*dt;q.m.position.addScaledVector(q.v,dt);q.life-=dt;
   if(q.m.position.y<.02){q.m.position.y=.015;q.m.scale.set(q.m.scale.x*2.4,.01,q.m.scale.z*2.4);parts.splice(i,1);splats.push(q);if(splats.length>220)scene.remove(splats.shift().m)}
   else if(q.life<=0){scene.remove(q.m);parts.splice(i,1)}}
- for(let i=projs.length-1;i>=0;i--){const p=projs[i];p.m.position.addScaledVector(p.v,dt);p.life-=dt;
+ for(let i=projs.length-1;i>=0;i--){const p=projs[i];p.m.position.addScaledVector(p.v,dt);p.life-=dt;trail(p.m.position,p.m.material.color);
   let k=p.life<=0||hit(p.m.position,.05);
   if(!k&&p.mine)for(const id in peers){const q=peers[id];if(q.dead)continue;
    if(p.m.position.distanceTo(q.body.position)<.5||p.m.position.distanceTo(q.head.position)<.3){damagePeer(id,p.dmg,p.m.position);k=true;break}}
-  if(k){scene.remove(p.m);projs.splice(i,1)}}
- for(let i=fxs.length-1;i>=0;i--){const f=fxs[i];f.life-=dt;f.m.scale.setScalar(1+(.5-f.life)*14);if(f.life<=0){scene.remove(f.m);fxs.splice(i,1)}}
+  if(k){burst(p.m.position,p.m.material.color.getHex(),14);scene.remove(p.m);projs.splice(i,1)}}
+ for(let i=fxs.length-1;i>=0;i--){const f=fxs[i];f.life-=dt;f.m.scale.setScalar(f.sp?Math.max(.01,f.life/f.max)*.05:1+(.5-f.life)*14);if(f.life<=0){scene.remove(f.m);fxs.splice(i,1)}}
+ for(let i=sparksA.length-1;i>=0;i--){const q=sparksA[i];q.v.y-=9*dt;q.m.position.addScaledVector(q.v,dt);q.life-=dt;q.m.material.opacity=q.life/.6;if(q.life<=0){scene.remove(q.m);sparksA.splice(i,1)}}
  for(let i=solids.length-1;i>=0;i--)if(solids[i].exp&&T>solids[i].exp){scene.remove(solids[i].m);solids.splice(i,1)}}
 
 // ---- combat ----
 function damagePeer(id,dmg,pt){
- const q=peers[id];if(!q||q.dead)return;blood(pt,10,3,.04);
+ const q=peers[id];if(!q||q.dead)return;if(mode!=='ffa'){burst(pt,0xffffff,6);return}blood(pt,10,3,.04);
  if(id==='bot'){q.hp-=dmg;
-  if(q.hp<=0){q.dead=true;q.g.visible=false;gibs(q.body.position.clone());kills++;jarvis('Target neutralized, sir.');setTimeout(()=>{q.hp=100;q.dead=false;q.g.visible=true},3000)}
+  if(q.hp<=0){q.dead=true;q.g.visible=false;gibs(q.body.position.clone());kills++;say('kill',3);setTimeout(()=>{q.hp=100;q.dead=false;q.g.visible=true},3000)}
   return}
  send('hit',{to:id,dmg,by:myId,p:r3(pt)})}
 function takeHit(dmg,by,pt){
- if(dead)return;hp-=dmg;blood(pt?V(pt):cam.position.clone().add(rig.position),12,3,.04);
- if(hp>0&&hp<=30)jarvis('Sir, I strongly advise retreat.');if(hp<=0)die(by)}
+ if(dead||mode!=='ffa')return;hp-=dmg;blood(pt?V(pt):cam.position.clone().add(rig.position),12,3,.04);
+ if(hp>0&&hp<=30)say('low',8);if(hp<=0)die(by)}
 function die(by){
  dead=true;hp=0;const p=cam.position.clone().add(rig.position);p.y-=.4;gibs(p);
- send('dead',{id:myId,by,p:r3(p)});jarvis('Suit integrity compromised.');
+ send('dead',{id:myId,by,p:r3(p)});say('die',3);
  setTimeout(()=>{dead=false;hp=100;vel.set(0,0,0);rig.position.set((Math.random()-.5)*12,0,(Math.random()-.5)*12)},3000)}
 
 // ---- other players ----
@@ -218,19 +229,27 @@ function tag(t){
  x.fillStyle='rgba(0,0,0,.5)';x.fillRect(0,0,256,64);x.fillStyle='#fff';x.font='bold 30px sans-serif';x.textAlign='center';x.fillText(t.slice(0,14),128,44);
  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c)}));s.scale.set(.5,.125,1);return s}
 function limb(m,a,b){const d=b.clone().sub(a),l=d.length()||.001;m.position.copy(a).addScaledVector(d,.5);m.scale.set(1,l,1);m.quaternion.setFromUnitVectors(new V3(0,1,0),d.normalize())}
+function mkClaw(){const c=new THREE.Group();[-.025,0,.025].forEach(x=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(.005,.005,.34,5),clawMat);m.rotation.x=Math.PI/2;m.position.set(x,0,-.2);c.add(m)});c.visible=false;return c}
+function ln(c){const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:c}));l.frustumCulled=false;l.visible=false;return l}
 function mkPeer(id,name,hh){
- const g=new THREE.Group(),fur=new THREE.MeshLambertMaterial({color:0x2b2b2b}),sk=new THREE.MeshLambertMaterial({color:(HEROES[hh]||HEROES.hulk).c,emissive:(HEROES[hh]||HEROES.hulk).c,emissiveIntensity:.4});
- const head=new THREE.Mesh(new THREE.SphereGeometry(.17,12,10),fur);
- [-.06,.06].forEach(x=>{const e=new THREE.Mesh(new THREE.SphereGeometry(.03,6,6),new THREE.MeshBasicMaterial({color:0xffffff}));e.position.set(x,.03,-.15);head.add(e)});
- const body=new THREE.Mesh(new THREE.SphereGeometry(.3,12,10),sk);body.scale.set(1,1.3,.8);
- const hl=new THREE.Mesh(new THREE.SphereGeometry(.09,10,8),sk),hr=hl.clone(),cg=new THREE.CylinderGeometry(.045,.045,1,6),
-  al=new THREE.Mesh(cg,fur),ar=new THREE.Mesh(cg,fur),nt=tag(name);
- g.add(head,body,hl,hr,al,ar,nt);scene.add(g);
- return peers[id]={id,g,head,body,hl,hr,al,ar,nt,sk,hero:hh,hp:100,dead:false,seen:performance.now(),t:null}}
+ const g=new THREE.Group(),fur=new THREE.MeshLambertMaterial({color:0x2b2b2b}),sk=new THREE.MeshLambertMaterial({color:0x888888}),sk2=new THREE.MeshLambertMaterial({color:0x444444});
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.17,12,10),sk),brow=new THREE.Mesh(new THREE.BoxGeometry(.3,.05,.1),fur);brow.position.set(0,.07,-.12);head.add(brow);
+ [-.06,.06].forEach(x=>{const e=new THREE.Mesh(new THREE.SphereGeometry(.035,6,6),new THREE.MeshBasicMaterial({color:0xffffff}));e.position.set(x,.02,-.15);head.add(e)});
+ const body=new THREE.Mesh(new THREE.SphereGeometry(.3,12,10),sk);body.scale.set(1.15,1.3,.8);
+ const reactor=new THREE.Mesh(new THREE.SphereGeometry(.05,8,6),new THREE.MeshBasicMaterial({color:0x66ffff}));reactor.position.set(0,.12,-.22);body.add(reactor);
+ const hl=new THREE.Mesh(new THREE.SphereGeometry(.1,10,8),sk),hr=hl.clone(),cg=new THREE.CylinderGeometry(.07,.055,1,8),
+  al=new THREE.Mesh(cg,sk2),ar=new THREE.Mesh(cg,sk2),ll=new THREE.Mesh(cg,sk2),lr=new THREE.Mesh(cg,sk2),nt=tag(name);
+ const cape=new THREE.Mesh(new THREE.PlaneGeometry(.6,.9),new THREE.MeshLambertMaterial({color:0xc4161c,side:2})),cl=mkClaw(),cr=mkClaw();hl.add(cl);hr.add(cr);
+ const fl=[0,1].map(()=>{const f=new THREE.Mesh(new THREE.ConeGeometry(.07,.4,8),new THREE.MeshBasicMaterial({color:0xffaa33}));f.visible=false;g.add(f);return f});
+ const wl=[ln(0xffffff),ln(0xffffff)],bm_=ln(0xff2222);g.add(wl[0],wl[1],bm_,head,body,hl,hr,al,ar,ll,lr,cape,nt);scene.add(g);
+ const q=peers[id]={id,g,head,body,hl,hr,al,ar,ll,lr,cape,reactor,cl,cr,fl,wl,bm:bm_,nt,sk,sk2,hero:hh,hp:100,dead:false,it:false,seen:performance.now(),t:null};dress(q,hh);return q}
+function dress(q,h){const c=(HEROES[h]||HEROES.hulk).c;q.hero=h;q.sk.color.set(c);q.sk.emissive.set(c);q.sk.emissiveIntensity=.4;q.sk2.color.set(c).multiplyScalar(.55);q.cape.visible=h==='super'||h==='gl';q.cape.material.color.setHex(h==='gl'?0x0a7a30:0xc4161c);q.reactor.visible=h==='iron'}
 function peersUpdate(dt){
  const now=performance.now(),k=Math.min(1,dt*14),Y=new V3(0,1,0);
- if(!online&&peers.bot&&!peers.bot.dead){const a=T*.35,x=6*Math.cos(a),z=-12+6*Math.sin(a);
-  peers.bot.t={hd:[x,1.4,z],q:[0,0,0,1],l:[x-.4,.9,z],r:[x+.4,.9,z]}}
+ if(!online&&peers.bot&&!peers.bot.dead){const b=peers.bot;b.pos=b.pos||new V3(0,0,-12);
+  if(mode==='tag'){const dv=cam.position.clone().add(rig.position).sub(b.pos).setY(0),dl=dv.length();if(dl>.01)b.pos.addScaledVector(dv.normalize(),(b.it?3.2:-2)*dt);b.pos.x=Math.max(-60,Math.min(60,b.pos.x));b.pos.z=Math.max(-60,Math.min(60,b.pos.z))}
+  else{const a=T*.35;b.pos.set(6*Math.cos(a),0,-12+6*Math.sin(a))}
+  const x=b.pos.x,z=b.pos.z;b.t={hd:[x,1.4,z],q:[0,0,0,1],l:[x-.4,.9,z],r:[x+.4,.9,z],x:{}}}
  for(const id in peers){
   const q=peers[id],p=q.t;if(!p)continue;
   if(id!=='bot'&&now-q.seen>4000){scene.remove(q.g);delete peers[id];continue}
@@ -240,7 +259,16 @@ function peersUpdate(dt){
   q.hl.position.lerp(V(p.l),k);q.hr.position.lerp(V(p.r),k);
   limb(q.al,q.head.position.clone().add(new V3(-.25,-.28,0).applyAxisAngle(Y,yaw)),q.hl.position);
   limb(q.ar,q.head.position.clone().add(new V3(.25,-.28,0).applyAxisAngle(Y,yaw)),q.hr.position);
-  q.nt.position.copy(q.head.position).add(new V3(0,.4,0))}}
+  q.nt.position.copy(q.head.position).add(new V3(0,.4,0));
+  const bp=q.body.position;
+  limb(q.ll,bp.clone().add(new V3(-.12,-.25,0).applyAxisAngle(Y,yaw)),bp.clone().add(new V3(-.14,-.85,-.05).applyAxisAngle(Y,yaw)));
+  limb(q.lr,bp.clone().add(new V3(.12,-.25,0).applyAxisAngle(Y,yaw)),bp.clone().add(new V3(.14,-.85,-.05).applyAxisAngle(Y,yaw)));
+  q.cape.position.copy(bp).add(new V3(0,-.1,.25).applyAxisAngle(Y,yaw));q.cape.rotation.set(.15,yaw,0);
+  const x=p.x||{};q.cl.visible=q.cr.visible=!!x.c;
+  [q.hl,q.hr].forEach((h,i)=>{const f=q.fl[i];f.visible=!!x.t;if(x.t){f.position.copy(h.position).add(new V3(0,-.25,0));f.rotation.x=Math.PI;f.scale.y=.7+Math.random()*.6}
+   const w=x.w&&x.w[i],l=q.wl[i];l.visible=!!w;if(w){const a=l.geometry.attributes.position;a.setXYZ(0,h.position.x,h.position.y,h.position.z);a.setXYZ(1,w[0],w[1],w[2]);a.needsUpdate=true}});
+  q.bm.visible=!!x.b;if(x.b){const a=q.bm.geometry.attributes.position,h=q.head.position;a.setXYZ(0,h.x,h.y-.08,h.z);a.setXYZ(1,x.b[0],x.b[1],x.b[2]);a.needsUpdate=true}
+  if(mode==='tag')q.sk.emissive.setHex(q.it?0xff0000:(HEROES[q.hero]||HEROES.hulk).c)}}
 
 // ---- Supabase Realtime (broadcast) ----
 let ch=null,online=false;
@@ -253,12 +281,13 @@ function net(){
  ch=sb.channel('gorilla-hero-lobby',{config:{broadcast:{self:false}}});
  ch.on('broadcast',{event:'s'},({payload:p})=>{
    let q=peers[p.i]||mkPeer(p.i,p.n,p.h);q.seen=performance.now();
-   if(q.hero!==p.h){q.hero=p.h;q.sk.color.set(HEROES[p.h].c);q.sk.emissive.set(HEROES[p.h].c)}
-   q.dead=!!p.d;q.g.visible=!q.dead;q.t=p})
+   if(q.hero!==p.h)dress(q,p.h);
+   q.dead=!!p.d;q.it=!!p.it;q.g.visible=!q.dead;q.t=p})
   .on('broadcast',{event:'hit'},({payload:p})=>{if(p.to===myId)takeHit(p.dmg,p.by,p.p);else blood(V(p.p),8,3,.04)})
   .on('broadcast',{event:'dead'},({payload:p})=>{
    gibs(V(p.p));const q=peers[p.id];if(q){q.dead=true;q.g.visible=false}
-   if(p.by===myId){kills++;jarvis('Target neutralized, sir.')}})
+   if(p.by===myId){kills++;say('kill',3)}})
+  .on('broadcast',{event:'tag'},({payload:p})=>{for(const k in peers)peers[k].it=false;if(p.to===myId){meIt=true;tagCd=3}else if(peers[p.to])peers[p.to].it=true})
   .on('broadcast',{event:'fx'},({payload:p})=>{
    if(p.t==='p'){const m=new THREE.Mesh(new THREE.SphereGeometry(p.s,8,6),new THREE.MeshBasicMaterial({color:p.c}));m.position.copy(V(p.o));scene.add(m);
     projs.push({m,v:V(p.d).multiplyScalar(p.sp),dmg:0,life:3,mine:false})}
@@ -269,13 +298,64 @@ function netSend(dt){
  sendT+=dt;if(sendT<.07)return;sendT=0;
  const L=hands.find(h=>h.userData.src&&h.userData.src.handedness==='left')||hands[0],Rt=hands.find(h=>h!==L),q=cam.getWorldQuaternion(new THREE.Quaternion());
  send('s',{i:myId,n:myName,h:hero,d:dead?1:0,hd:r3(cam.position.clone().add(rig.position)),q:[q.x,q.y,q.z,q.w],
-  l:r3(L.position.clone().add(rig.position)),r:r3(Rt.position.clone().add(rig.position))})}
+  l:r3(L.position.clone().add(rig.position)),r:r3(Rt.position.clone().add(rig.position)),it:meIt?1:0,x:{c:hero==='wolv'&&L.userData.claw.visible?1:0,t:thrust&&(hero==='iron'||hero==='super')?1:0,b:bEnd?r3(bEnd):0,w:[L,Rt].map(c=>c.userData.web?r3(c.userData.web):0)}})}
 
+// ---- modes ----
+const MODES={ffa:['Free-for-all','Fight everyone. Gore on.'],tag:['Tag','One player is IT (red glow). Touch another player to pass it on. Stay un-IT as long as you can.'],rescue:['Civilian Saver','Touch trapped civilians to grab them and carry them to the green safe zone in the middle. Save as many as you can in 2 minutes.']};
+const civs=[],safe=new THREE.Mesh(new THREE.CylinderGeometry(4,4,.05,32),new THREE.MeshBasicMaterial({color:0x33ff77,transparent:true,opacity:.4}));
+safe.position.y=.03;const pil=new THREE.Mesh(new THREE.CylinderGeometry(.1,.1,12,8),new THREE.MeshBasicMaterial({color:0x33ff77,transparent:true,opacity:.5}));pil.position.y=6;safe.add(pil);scene.add(safe);
+function spawnCiv(){const L=solids.filter(s=>!s.exp&&s.max.y>1.5&&s.max.x-s.min.x>.9);if(!L.length)return;const s=L[Math.random()*L.length|0],g=new THREE.Group();
+ const b=new THREE.Mesh(new THREE.SphereGeometry(.2,10,8),new THREE.MeshLambertMaterial({color:0x3377dd,emissive:0x112244})),h=new THREE.Mesh(new THREE.SphereGeometry(.11,10,8),new THREE.MeshLambertMaterial({color:0xf0c8a0}));
+ b.scale.y=1.3;b.position.y=.3;h.position.y=.68;const t=tag('HELP!');t.position.y=1.1;g.add(b,h,t);
+ g.position.set(s.min.x+(s.max.x-s.min.x)*(.2+Math.random()*.6),s.max.y,s.min.z+(s.max.z-s.min.z)*(.2+Math.random()*.6));scene.add(g);civs.push({g,h:0})}
+function setMode(m){mode=m;Object.keys(MODES).forEach(k=>$('m_'+k).classList.toggle('on',k===m));$('md').textContent=MODES[m][1];score=0;meIt=false;tagWait=3;tagCd=0;rt=120;carry=null;
+ civs.forEach(c=>scene.remove(c.g));civs.length=0;safe.visible=m==='rescue';if(m==='rescue')for(let i=0;i<6;i++)spawnCiv();for(const k in peers)peers[k].it=false;hmat.emissive.setHex(HEROES[hero].c)}
+Object.keys(MODES).forEach(k=>{const b=document.createElement('button');b.id='m_'+k;b.textContent=MODES[k][0];b.onclick=()=>setMode(k);$('modes').appendChild(b)});
+function rescueUpdate(dt){
+ if(mode!=='rescue')return;rt-=dt;if(dead&&carry){carry.g.position.y=0;carry=null}
+ if(rt<=0){jline='Time! You saved '+score;rt=120;score=0;civs.forEach(c=>scene.remove(c.g));civs.length=0;carry=null;for(let i=0;i<6;i++)spawnCiv();return}
+ const hw=hands.map(c=>c.position.clone().add(rig.position));
+ for(let i=civs.length-1;i>=0;i--){const c=civs[i];c.g.rotation.y+=dt;
+  if(c===carry){c.g.position.copy(hw[c.h]).add(new V3(0,.15,0));
+   if(Math.hypot(c.g.position.x,c.g.position.z)<4&&c.g.position.y<3){score++;burst(c.g.position,0x33ff77,30);scene.remove(c.g);civs.splice(i,1);carry=null;spawnCiv();jline='Civilian saved!';say('kill',6)}}
+  else if(!carry)hw.forEach((h,k)=>{if(!carry&&h.distanceTo(c.g.position.clone().add(new V3(0,.5,0)))<.45){carry=c;c.h=k;jline='Got one! Get to the green zone!'}})}}
+function tagUpdate(dt){
+ if(mode!=='tag')return;tagCd-=dt;if(!meIt)score+=dt;
+ const os=Object.values(peers),anyIt=meIt||os.some(q=>q.it);
+ if(!anyIt){tagWait-=dt;if(tagWait<=0){if(peers.bot)peers.bot.it=true;else if([myId,...Object.keys(peers)].sort()[0]===myId){meIt=true;send('tag',{to:myId})}}}else tagWait=3;
+ const me=cam.position.clone().add(rig.position),hw=hands.map(c=>c.position.clone().add(rig.position));
+ if(tagCd<=0)for(const q of os){if(q.dead)continue;
+  if(meIt&&(hw.some(h=>h.distanceTo(q.body.position)<.5)||me.distanceTo(q.head.position)<.6)){meIt=false;tagCd=3;if(q.id==='bot')q.it=true;else send('tag',{to:q.id});burst(q.body.position,0xff3333,25);break}
+  if(q.id==='bot'&&q.it&&q.body.position.distanceTo(me.clone().add(new V3(0,-.5,0)))<.7){q.it=false;meIt=true;tagCd=3;burst(me,0xff3333,25)}}
+ hmat.emissive.setHex(meIt?0xff0000:HEROES[hero].c)}
+// ---- Iron Man suit-up + JARVIS HUD ----
+const plates=[];
+function suitUp(){suitT=3.2;JL.suit.forEach((t,i)=>setTimeout(()=>{if(hero==='iron'){jline=t;speak(t)}},i*2000));
+ const cols=[0xd9a520,0xc4161c],c0=cam.position.clone().add(rig.position);
+ for(let i=0;i<18;i++){const m=new THREE.Mesh(new THREE.BoxGeometry(.2,.07,.14),new THREE.MeshLambertMaterial({color:cols[i%2],emissive:cols[i%2],emissiveIntensity:.5})),a=Math.random()*6.28;
+  m.position.set(c0.x+Math.cos(a)*5,c0.y+Math.random()*4,c0.z+Math.sin(a)*5);scene.add(m);plates.push({m,from:m.position.clone(),i})}}
+function suitUpdate(dt){
+ if(suitT<=0)return;suitT-=dt;const c0=cam.position.clone().add(rig.position);
+ for(const p of plates){const k=Math.min(1,Math.max(0,(3.2-suitT)/2.2-p.i*.02)),e=k*k*(3-2*k),
+  tg=p.i%3===0?hands[0].position.clone().add(rig.position):p.i%3===1?hands[1].position.clone().add(rig.position):c0.clone().add(new V3(Math.cos(p.i)*.25,-.3-(p.i%4)*.06,Math.sin(p.i)*.2));
+  p.m.position.lerpVectors(p.from,tg,e);p.m.rotation.x+=dt*8;p.m.rotation.y+=dt*6;if(k>=1&&p.m.visible){burst(p.m.position,0xffd24a,3);p.m.visible=false}}
+ if(suitT<=0){plates.forEach(p=>scene.remove(p.m));plates.length=0;flash=.4;burst(c0.clone().add(new V3(0,-.3,-.3)),0x66ffff,40)}}
+const jc=document.createElement('canvas');jc.width=512;jc.height=256;const jx=jc.getContext('2d'),jt=new THREE.CanvasTexture(jc);
+const jh=new THREE.Mesh(new THREE.PlaneGeometry(.5,.25),new THREE.MeshBasicMaterial({map:jt,transparent:true,depthTest:false,opacity:.9}));jh.position.set(0,-.2,-.9);jh.renderOrder=9;cam.add(jh);
+let jTick=0,jIdle=0;
+function jarvisTick(dt){
+ jh.visible=hero==='iron';if(hero!=='iron')return;jTick-=dt;jIdle+=dt;if(jTick>0)return;jTick=.25;
+ const me=cam.position.clone().add(rig.position);let near=1e9;for(const id in peers){const q=peers[id];if(!q.dead)near=Math.min(near,q.body.position.distanceTo(me))}
+ if(near<12)say('near',9);if(jIdle>25){jIdle=0;say('idle',1)}
+ jx.clearRect(0,0,512,256);jx.strokeStyle=jx.fillStyle='#66ffff';jx.lineWidth=3;jx.strokeRect(4,4,504,248);
+ jx.font='bold 34px monospace';jx.fillText('J.A.R.V.I.S.',16,44);jx.font='26px monospace';
+ jx.fillText('ARMOR '+Math.max(0,hp|0)+'%  ALT '+(me.y*3.28|0)+'ft',16,90);jx.fillText('HOSTILE '+(near<1e8?near.toFixed(1)+'m':'none'),16,128);
+ jx.fillStyle='#fff';jx.fillText(jline.slice(0,34),16,180);jx.fillText(jline.slice(34,68),16,214);jt.needsUpdate=true}
 // ---- UI + loop ----
 function setHero(k){
  hero=k;KEYS.forEach(x=>$('b_'+x).classList.toggle('on',x===k));$('pw').textContent=HEROES[k].p;hmat.color.set(HEROES[k].c);hmat.emissive.set(HEROES[k].c);
  hands.forEach(c=>{c.userData.web=null;c.userData.line.visible=false;c.userData.claw.visible=false});
- if(k==='iron')jarvis('JARVIS online. All suit systems nominal, sir.');else jline=HEROES[k].n}
+ if(k==='iron')suitUp();else jline=HEROES[k].n}
 KEYS.forEach(k=>{const b=document.createElement('button');b.id='b_'+k;b.textContent=HEROES[k].n;b.onclick=()=>setHero(k);$('heroes').appendChild(b)});
 $('nm').value=myName;$('nm').oninput=e=>myName=e.target.value.trim()||myName;$('gr').onchange=e=>gore=e.target.checked;
 $('go').onclick=async()=>{
@@ -286,7 +366,7 @@ $('go').onclick=async()=>{
   s.addEventListener('end',()=>{$('ui').style.display='flex';cam.position.set(0,1.6,0)})
  }catch(e){$('st').textContent='Could not start VR: '+e.message}};
 addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
-setHero('spider');net();setInterval(hudDraw,200);
+setHero('spider');net();setMode('ffa');setInterval(hudDraw,200);
 // ---- night rain + lightning ----
 const RN=2500,rp=new Float32Array(RN*6);
 for(let i=0;i<RN;i++){const x=(Math.random()-.5)*50,y=Math.random()*30,z=(Math.random()-.5)*50;rp.set([x,y,z,x+.05,y+.5,z],i*6)}
@@ -304,5 +384,5 @@ const clock=new THREE.Clock();
 R.setAnimationLoop(()=>{
  const dt=Math.min(clock.getDelta(),.05);T+=dt;
  if(!dead){move(dt);powers(dt);if(hero==='wolv'&&hp<100)hp=Math.min(100,hp+4*dt)}else beam.visible=false;
- fxUpdate(dt);peersUpdate(dt);netSend(dt);weather(dt);R.render(scene,cam)});
+ fxUpdate(dt);peersUpdate(dt);netSend(dt);weather(dt);armsUpdate();suitUpdate(dt);tagUpdate(dt);rescueUpdate(dt);jarvisTick(dt);R.render(scene,cam)});
 </script></body></html>
